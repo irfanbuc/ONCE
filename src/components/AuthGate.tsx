@@ -1,7 +1,13 @@
-import React, { useState } from 'react';
-import { Lock, User } from 'lucide-react';
-import { loginWithUsername, registerWithUsername } from '../services/onceChatService';
+import React, { useEffect, useState } from 'react';
+import { Lock, Shield, User } from 'lucide-react';
+import {
+  fetchAdminStatus,
+  loginWithUsername,
+  registerWithUsername,
+  setupAdminPassword,
+} from '../services/onceChatService';
 import { UserAccount } from '../types';
+import { normalizeUsernameInput } from '../utils/canvasExport';
 import { OnceChatLogo } from './OnceChatLogo';
 
 interface Props {
@@ -14,6 +20,16 @@ export const AuthGate: React.FC<Props> = ({ onAuthenticated }) => {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [adminConfigured, setAdminConfigured] = useState<boolean>(true);
+
+  useEffect(() => {
+    fetchAdminStatus()
+      .then((res) => setAdminConfigured(res.configured))
+      .catch(() => setAdminConfigured(true));
+  }, []);
+
+  const isAdminFirstSetup =
+    normalizeUsernameInput(username) === 'admin' && !adminConfigured;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -21,10 +37,14 @@ export const AuthGate: React.FC<Props> = ({ onAuthenticated }) => {
     setLoading(true);
 
     try {
-      const user =
-        mode === 'register'
-          ? await registerWithUsername(username, password)
-          : await loginWithUsername(username, password);
+      let user: UserAccount;
+      if (isAdminFirstSetup) {
+        user = await setupAdminPassword(password);
+      } else if (mode === 'register' && normalizeUsernameInput(username) !== 'admin') {
+        user = await registerWithUsername(username, password);
+      } else {
+        user = await loginWithUsername(username, password);
+      }
       onAuthenticated(user);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Prijava nije uspjela.');
@@ -98,7 +118,7 @@ export const AuthGate: React.FC<Props> = ({ onAuthenticated }) => {
                 maxLength={24}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="npr. irfan_96"
+                placeholder="npr. irfan_96 ili admin"
                 className="w-full pl-10 pr-4 py-3 rounded-xl bg-[#0B0C0E] border border-white/10 text-sm text-white placeholder:text-zinc-600 focus:outline-none focus:border-[#FFFC00]"
               />
             </div>
@@ -109,7 +129,7 @@ export const AuthGate: React.FC<Props> = ({ onAuthenticated }) => {
               htmlFor="oncechat-password"
               className="block text-xs font-medium text-zinc-400"
             >
-              Lozinka
+              {isAdminFirstSetup ? 'Postavi admin lozinku (prvi put)' : 'Lozinka'}
             </label>
             <div className="relative">
               <Lock className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -127,6 +147,16 @@ export const AuthGate: React.FC<Props> = ({ onAuthenticated }) => {
             </div>
           </div>
 
+          {isAdminFirstSetup && (
+            <div className="rounded-xl bg-[#FFFC00]/10 border border-[#FFFC00]/30 p-3 text-xs text-[#FFFC00] flex items-start gap-2">
+              <Shield className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Prvo podešavanje: lozinka koju sada uneseš biće postavljena za{' '}
+                <strong>admin</strong> nalog.
+              </span>
+            </div>
+          )}
+
           {error && (
             <p className="rounded-xl bg-[#FF2D55]/10 border border-[#FF2D55]/30 p-3 text-xs text-[#FF2D55] font-medium">
               {error}
@@ -140,7 +170,9 @@ export const AuthGate: React.FC<Props> = ({ onAuthenticated }) => {
           >
             {loading
               ? 'Sačekaj...'
-              : mode === 'register'
+              : isAdminFirstSetup
+              ? 'Postavi admin lozinku i uđi'
+              : mode === 'register' && normalizeUsernameInput(username) !== 'admin'
               ? 'Kreiraj nalog'
               : 'Prijavi se'}
           </button>

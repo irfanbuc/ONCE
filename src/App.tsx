@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { LogOut } from 'lucide-react';
+import { AdminPanel } from './components/AdminPanel';
 import { AuthGate } from './components/AuthGate';
 import { ChatsPane } from './components/ChatsPane';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -22,7 +23,7 @@ function OnceChatWorkspace() {
   }, []);
 
   const syncNow = useCallback(async () => {
-    if (!account) return;
+    if (!account || account.role === 'admin') return;
     try {
       const data = await fetchSync();
       setContacts(data.contacts);
@@ -38,7 +39,7 @@ function OnceChatWorkspace() {
   }, [account]);
 
   useEffect(() => {
-    if (!account) return;
+    if (!account || account.role === 'admin') return;
     syncNow();
     const timer = setInterval(syncNow, 2000);
     return () => clearInterval(timer);
@@ -87,14 +88,18 @@ function OnceChatWorkspace() {
         </div>
       )}
 
-      <ChatsPane
-        account={account}
-        contacts={contacts}
-        allUsers={allUsers}
-        snaps={snaps}
-        onSyncNow={syncNow}
-        onToast={triggerToast}
-      />
+      {account.role === 'admin' ? (
+        <AdminPanel onToast={triggerToast} />
+      ) : (
+        <ChatsPane
+          account={account}
+          contacts={contacts}
+          allUsers={allUsers}
+          snaps={snaps}
+          onSyncNow={syncNow}
+          onToast={triggerToast}
+        />
+      )}
     </div>
   );
 }

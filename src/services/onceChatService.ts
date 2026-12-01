@@ -1,7 +1,6 @@
-import { FriendContact, SnapDoc, UserAccount } from '../types';
+import { AdminUserRow, FriendContact, SnapDoc, UserAccount } from '../types';
 import { isValidUsernameFormat, normalizeUsernameInput } from '../utils/canvasExport';
 
-// Held strictly in JS memory (never localStorage/sessionStorage)
 let memoryBearerToken: string | null = null;
 
 export function clearSessionToken(): void {
@@ -25,6 +24,25 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
     throw new Error(msg);
   }
   return data as T;
+}
+
+export async function fetchAdminStatus(): Promise<{ configured: boolean }> {
+  return apiFetch<{ configured: boolean }>('/api/auth/admin-status');
+}
+
+export async function setupAdminPassword(password: string): Promise<UserAccount> {
+  if (password.length < 6) {
+    throw new Error('Admin lozinka mora imati najmanje 6 karaktera.');
+  }
+  const data = await apiFetch<{ token: string; user: UserAccount }>(
+    '/api/auth/admin-setup',
+    {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }
+  );
+  memoryBearerToken = data.token;
+  return data.user;
 }
 
 export async function registerWithUsername(
@@ -123,6 +141,30 @@ export async function openSnapOnce(snapId: string): Promise<SnapDoc> {
 
 export async function deleteSnapDoc(snapId: string): Promise<void> {
   await apiFetch<{ ok: boolean }>(`/api/snaps/${encodeURIComponent(snapId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchAdminUsers(): Promise<AdminUserRow[]> {
+  const data = await apiFetch<{ users: AdminUserRow[] }>('/api/admin/users');
+  return data.users;
+}
+
+export async function adminResetPassword(
+  uid: string,
+  newPassword: string
+): Promise<void> {
+  await apiFetch<{ ok: boolean }>(
+    `/api/admin/users/${encodeURIComponent(uid)}/reset-password`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ newPassword }),
+    }
+  );
+}
+
+export async function adminDeleteUser(uid: string): Promise<void> {
+  await apiFetch<{ ok: boolean }>(`/api/admin/users/${encodeURIComponent(uid)}`, {
     method: 'DELETE',
   });
 }

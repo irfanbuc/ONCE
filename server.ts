@@ -27,6 +27,7 @@ interface StoredSnap {
 }
 
 interface StoreState {
+  adminPasswordHash?: string;
   users: Record<string, StoredUser>;
   usernames: Record<string, string>;
   contacts: Record<string, string[]>;
@@ -36,6 +37,7 @@ interface StoreState {
 interface AuthUser {
   uid: string;
   username: string;
+  role: 'user' | 'admin';
 }
 
 interface AuthedRequest extends Request {
@@ -60,6 +62,10 @@ function loadStore(): StoreState {
       const raw = fs.readFileSync(DATA_FILE, 'utf8');
       const parsed = JSON.parse(raw) as Partial<StoreState>;
       return {
+        adminPasswordHash:
+          typeof parsed.adminPasswordHash === 'string'
+            ? parsed.adminPasswordHash
+            : undefined,
         users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
         usernames:
           parsed.usernames && typeof parsed.usernames === 'object' ? parsed.usernames : {},
@@ -100,11 +106,18 @@ function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(derived, expected);
 }
 
+function verifyEnvAdminPassword(candidate: string, envPass: string): boolean {
+  const a = crypto.createHash('sha256').update(candidate).digest();
+  const b = crypto.createHash('sha256').update(envPass).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 function signToken(user: AuthUser): string {
   const payload = Buffer.from(
     JSON.stringify({
       uid: user.uid,
       username: user.username,
+      role: user.role,
       exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
     })
   ).toString('base64url');
@@ -134,7 +147,7 @@ function verifyToken(token: string): AuthUser | null {
   try {
     const parsed = JSON.parse(
       Buffer.from(payloadB64, 'base64url').toString('utf8')
-    ) as { uid?: string; username?: string; exp?: number };
+    ) as { uid?: string; username?: string; role?: string; exp?: number };
     if (
       !parsed.uid ||
       !parsed.username ||
@@ -143,11 +156,16 @@ function verifyToken(token: string): AuthUser | null {
     ) {
       return null;
     }
+
+    if (parsed.role === 'admin' && parsed.uid === 'admin' && parsed.username === 'admin') {
+      return { uid: 'admin', username: 'admin', role: 'admin' };
+    }
+
     const existingUser = store.users[parsed.uid];
     if (!existingUser || existingUser.username !== parsed.username) {
       return null;
     }
-    return { uid: existingUser.uid, username: existingUser.username };
+    return { uid: existingUser.uid, username: existingUser.username, role: 'user' };
   } catch {
     return null;
   }
@@ -174,16 +192,58 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   next();
 }
 
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  requireAuth(req, res, () => {
+    if (req.authUser?.role !== 'admin') {
+      res.status(403).json({ error: 'Pristup dozvoljen samo administratoru.' });
+      return;
+    }
+    next();
+  });
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  // Health check
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
 
-  // Register with username + password
+  // Admin bootstrap status check (does not expose secrets)
+  app.get('/api/auth/admin-status', (_req, res) => {
+    const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+    const configured = envPass.length > 0 || Boolean(store.adminPasswordHash);
+    res.json({ configured });
+  });
+
+  // One-time inline first-run admin password setup when ADMIN_PASSWORD env is unset
+  app.post('/api/auth/admin-setup', (req, res) => {
+    const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+    if (envPass.length > 0 || store.adminPasswordHash) {
+      res.status(409).json({
+        error: 'Admin lozinka je već postavljena. Koristi standardnu prijavu.',
+      });
+      return;
+    }
+
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Lozinka mora imati između 6 i 128 znakova.' });
+      return;
+    }
+
+    store.adminPasswordHash = hashPassword(password);
+    saveStore();
+
+    const adminUser: AuthUser = { uid: 'admin', username: 'admin', role: 'admin' };
+    res.status(201).json({
+      token: signToken(adminUser),
+      user: adminUser,
+    });
+  });
+
+  // Register regular user with username + password
   app.post('/api/auth/register', (req, res) => {
     const username = normalizeUsername(req.body?.username);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -191,6 +251,12 @@ async function startServer() {
     if (!USERNAME_RE.test(username)) {
       res.status(400).json({
         error: 'Korisničko ime mora imati 3–24 znaka (mala slova, brojevi ili _).',
+      });
+      return;
+    }
+    if (username === 'admin') {
+      res.status(403).json({
+        error: 'Korisničko ime admin je rezervisano. Prijavi se preko Prijava taba.',
       });
       return;
     }
@@ -216,20 +282,39 @@ async function startServer() {
     store.contacts[uid] = [];
     saveStore();
 
-    const authUser: AuthUser = { uid, username };
+    const authUser: AuthUser = { uid, username, role: 'user' };
     res.status(201).json({
       token: signToken(authUser),
       user: authUser,
     });
   });
 
-  // Login with username + password
+  // Login with username + password (supports both regular users and 'admin')
   app.post('/api/auth/login', (req, res) => {
     const username = normalizeUsername(req.body?.username);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
     if (!USERNAME_RE.test(username) || !password) {
       res.status(400).json({ error: 'Unesi korisničko ime i lozinku.' });
+      return;
+    }
+
+    if (username === 'admin') {
+      const envPass = (process.env.ADMIN_PASSWORD || '').trim();
+      const valid = envPass
+        ? verifyEnvAdminPassword(password, envPass)
+        : Boolean(store.adminPasswordHash && verifyPassword(password, store.adminPasswordHash));
+
+      if (!valid) {
+        res.status(401).json({ error: 'Pogrešna admin lozinka.' });
+        return;
+      }
+
+      const adminUser: AuthUser = { uid: 'admin', username: 'admin', role: 'admin' };
+      res.json({
+        token: signToken(adminUser),
+        user: adminUser,
+      });
       return;
     }
 
@@ -240,11 +325,69 @@ async function startServer() {
       return;
     }
 
-    const authUser: AuthUser = { uid: user.uid, username: user.username };
+    const authUser: AuthUser = { uid: user.uid, username: user.username, role: 'user' };
     res.json({
       token: signToken(authUser),
       user: authUser,
     });
+  });
+
+  // Admin: list all registered users with activity counts (never exposes passwords/hashes)
+  app.get('/api/admin/users', requireAdmin, (_req, res) => {
+    const users = Object.values(store.users)
+      .map((u) => {
+        const sentCount = store.snaps.filter((s) => s.senderId === u.uid).length;
+        const receivedCount = store.snaps.filter((s) => s.recipientId === u.uid).length;
+        return {
+          uid: u.uid,
+          username: u.username,
+          createdAt: u.createdAt,
+          sentCount,
+          receivedCount,
+        };
+      })
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    res.json({ users });
+  });
+
+  // Admin: securely reset a user's password (stored as scrypt hash)
+  app.post('/api/admin/users/:uid/reset-password', requireAdmin, (req, res) => {
+    const uid = req.params.uid;
+    if (!SAFE_ID_RE.test(uid) || !store.users[uid]) {
+      res.status(404).json({ error: 'Korisnik nije pronađen.' });
+      return;
+    }
+    const newPassword =
+      typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      res.status(400).json({ error: 'Nova lozinka mora imati 6–128 znakova.' });
+      return;
+    }
+    store.users[uid].passwordHash = hashPassword(newPassword);
+    saveStore();
+    res.json({ ok: true });
+  });
+
+  // Admin: delete a user account
+  app.delete('/api/admin/users/:uid', requireAdmin, (req, res) => {
+    const uid = req.params.uid;
+    if (!SAFE_ID_RE.test(uid) || !store.users[uid]) {
+      res.status(404).json({ error: 'Korisnik nije pronađen.' });
+      return;
+    }
+    const username = store.users[uid].username;
+    delete store.users[uid];
+    delete store.usernames[username];
+    delete store.contacts[uid];
+    for (const owner of Object.keys(store.contacts)) {
+      store.contacts[owner] = (store.contacts[owner] || []).filter((id) => id !== uid);
+    }
+    store.snaps = store.snaps.filter(
+      (s) => s.senderId !== uid && s.recipientId !== uid
+    );
+    saveStore();
+    res.json({ ok: true });
   });
 
   // Add/find contact by username
@@ -284,7 +427,7 @@ async function startServer() {
     });
   });
 
-  // Sync contacts and snaps for authenticated user
+  // Sync contacts, directory usernames, and snaps for authenticated user
   app.get('/api/sync', requireAuth, (req: AuthedRequest, res) => {
     const caller = req.authUser!;
     const contactUids = store.contacts[caller.uid] || [];
@@ -298,7 +441,6 @@ async function startServer() {
       .slice(-150)
       .map((s) => {
         if (s.type === 'photo') {
-          // Never leak raw photo bytes in list sync once opened, or to sender after send
           return {
             ...s,
             mediaData: '',
@@ -317,6 +459,13 @@ async function startServer() {
   // Send text message or once-view photo snap
   app.post('/api/snaps', requireAuth, (req: AuthedRequest, res) => {
     const caller = req.authUser!;
+    if (caller.role === 'admin') {
+      res.status(403).json({
+        error: 'Admin nalog služi za upravljanje korisnicima. Za chat se prijavi sa običnim nalogom.',
+      });
+      return;
+    }
+
     const recipientUid =
       typeof req.body?.recipientUid === 'string' ? req.body.recipientUid : '';
     const type = req.body?.type;
@@ -370,7 +519,6 @@ async function startServer() {
       store.snaps = store.snaps.slice(-1500);
     }
 
-    // Ensure sender appears in recipient's contact list if not self
     if (recipient.uid !== caller.uid) {
       const recContacts = store.contacts[recipient.uid] || [];
       if (!recContacts.includes(caller.uid)) {
@@ -388,7 +536,7 @@ async function startServer() {
     });
   });
 
-  // Open a once-view photo snap (returns photo once, then clears mediaData)
+  // Open a once-view photo snap
   app.post('/api/snaps/:id/open', requireAuth, (req: AuthedRequest, res) => {
     const caller = req.authUser!;
     const id = req.params.id;
@@ -425,7 +573,7 @@ async function startServer() {
     });
   });
 
-  // Delete a snap/message (only sender or recipient)
+  // Delete a snap/message
   app.delete('/api/snaps/:id', requireAuth, (req: AuthedRequest, res) => {
     const caller = req.authUser!;
     const id = req.params.id;
