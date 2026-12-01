@@ -75,9 +75,14 @@ export async function loginWithUsername(
 
 export async function fetchSync(): Promise<{
   contacts: FriendContact[];
+  allUsers: FriendContact[];
   snaps: SnapDoc[];
 }> {
-  return apiFetch<{ contacts: FriendContact[]; snaps: SnapDoc[] }>('/api/sync');
+  return apiFetch<{
+    contacts: FriendContact[];
+    allUsers: FriendContact[];
+    snaps: SnapDoc[];
+  }>('/api/sync');
 }
 
 export async function addContactByUsername(rawUsername: string): Promise<{

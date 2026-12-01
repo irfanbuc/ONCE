@@ -25,6 +25,7 @@ import {
 interface Props {
   account: UserAccount;
   contacts: FriendContact[];
+  allUsers: FriendContact[];
   snaps: SnapDoc[];
   onSyncNow: () => Promise<void>;
   onToast: (msg: string) => void;
@@ -39,6 +40,7 @@ interface ContactItem {
 export const ChatsPane: React.FC<Props> = ({
   account,
   contacts,
+  allUsers,
   snaps,
   onSyncNow,
   onToast,
@@ -89,8 +91,19 @@ export const ChatsPane: React.FC<Props> = ({
         });
       }
     });
+    allUsers.forEach((u) => {
+      if (u.uid !== account.uid && !map.has(u.uid)) {
+        map.set(u.uid, { uid: u.uid, username: u.username, isSelf: false });
+      }
+    });
     return Array.from(map.values());
-  }, [account, contacts, snaps]);
+  }, [account, contacts, allUsers, snaps]);
+
+  const filteredContacts = useMemo(() => {
+    const q = searchInput.replace(/^@+/, '').trim().toLowerCase();
+    if (!q) return allContacts;
+    return allContacts.filter((c) => c.username.includes(q));
+  }, [allContacts, searchInput]);
 
   const activeContact = allContacts.find((c) => c.uid === selectedUid) || null;
 
@@ -309,7 +322,12 @@ export const ChatsPane: React.FC<Props> = ({
         }`}
       >
         <div className="p-4 border-b border-white/10 space-y-3">
-          <h2 className="text-base font-bold font-display text-white">Korisnici</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-bold font-display text-white">Korisnici</h2>
+            <span className="text-xs font-mono-tabular text-zinc-400">
+              {allContacts.length}
+            </span>
+          </div>
           <form onSubmit={handleFindUser} className="flex items-center gap-2">
             <div className="relative flex-1">
               <UserPlus className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -317,7 +335,7 @@ export const ChatsPane: React.FC<Props> = ({
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Unesi @username"
+                placeholder="Pretraži ili dodaj @username"
                 className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#0B0C0E] border border-white/10 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#FFFC00]"
               />
             </div>
@@ -332,7 +350,7 @@ export const ChatsPane: React.FC<Props> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-white/5">
-          {allContacts.map((contact) => {
+          {filteredContacts.map((contact) => {
             const info = getStatusInfo(contact);
             const isSelected = selectedUid === contact.uid;
             return (

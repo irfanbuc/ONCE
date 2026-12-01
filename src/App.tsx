@@ -10,6 +10,7 @@ import { FriendContact, SnapDoc, UserAccount } from './types';
 function OnceChatWorkspace() {
   const [account, setAccount] = useState<UserAccount | null>(null);
   const [contacts, setContacts] = useState<FriendContact[]>([]);
+  const [allUsers, setAllUsers] = useState<FriendContact[]>([]);
   const [snaps, setSnaps] = useState<SnapDoc[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -25,6 +26,7 @@ function OnceChatWorkspace() {
     try {
       const data = await fetchSync();
       setContacts(data.contacts);
+      setAllUsers(data.allUsers || []);
       setSnaps(data.snaps);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -46,6 +48,7 @@ function OnceChatWorkspace() {
     clearSessionToken();
     setAccount(null);
     setContacts([]);
+    setAllUsers([]);
     setSnaps([]);
   };
 
@@ -87,6 +90,7 @@ function OnceChatWorkspace() {
       <ChatsPane
         account={account}
         contacts={contacts}
+        allUsers={allUsers}
         snaps={snaps}
         onSyncNow={syncNow}
         onToast={triggerToast}

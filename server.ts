@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import express, { NextFunction, Request, Response } from 'express';
-import { createServer as createViteServer } from 'vite';
+import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
 
 interface StoredUser {
   uid: string;
@@ -42,7 +42,7 @@ interface AuthedRequest extends Request {
   authUser?: AuthUser;
 }
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
     ? process.env.SESSION_SECRET
@@ -307,7 +307,11 @@ async function startServer() {
         return s;
       });
 
-    res.json({ contacts, snaps: userSnaps });
+    const allUsers = Object.values(store.users)
+      .map((u) => ({ uid: u.uid, username: u.username }))
+      .sort((a, b) => a.username.localeCompare(b.username));
+
+    res.json({ contacts, allUsers, snaps: userSnaps });
   });
 
   // Send text message or once-view photo snap
@@ -447,6 +451,7 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
