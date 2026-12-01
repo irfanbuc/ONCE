@@ -1,0 +1,6 @@
+{
+  "name": "OnceChat",
+  "description": "Ephemeral snaps, live camera filters, stories, and instant chats.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
